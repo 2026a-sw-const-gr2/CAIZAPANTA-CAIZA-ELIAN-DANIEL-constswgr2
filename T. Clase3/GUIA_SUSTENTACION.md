@@ -1,10 +1,18 @@
-# Guia de sustentacion
+# Guia de sustentacion - Examen Practico de Mantenimiento
+
+**Estudiante:** Elian Caizapanta
+**CRUD:** Catalogo de Plantas de Interior (Hogar) - Python + Flask + SQLite
+
+El examen exige demostrar que el CRUD es **robusto, observable y seguro**, con tres
+pilares obligatorios: pruebas unitarias, logs estructurados de auditoria y
+documentacion estandarizada. La instrumentacion completa esta en
+`crud-plantas/CAMBIOS_APLICADOS.md`.
 
 ## Como ejecutar
 
 Abrir dos terminales en la carpeta `T. Clase3`.
 
-Terminal 1 - Event Manager:
+Terminal 1 - Event Manager (hub):
 
 ```bash
 cd epn-event-manager
@@ -12,51 +20,76 @@ npm install
 npm run start:dev
 ```
 
-Terminal 2 - CRUD:
+Terminal 2 - CRUD de Plantas:
 
 ```bash
 cd crud-plantas
-pip install flask requests
+pip install -r requirements.txt
+cp .env.example .env
 python crud_plantas.py
 ```
 
-Abrir en el navegador:
+Enlaces:
 
 ```text
-http://localhost:4000
+http://localhost:4000        # Interfaz web del CRUD
+http://localhost:4000/docs   # Documentacion Swagger
+http://localhost:4000/health # Health (publico)
 ```
 
-## Demo visual
+## Demo de "prueba de vida"
 
-1. En la pagina web crear una planta.
-2. Presionar Actualizar para listar.
-3. Editar la planta y guardar.
-4. Eliminar la planta.
-5. Abrir estos enlaces para mostrar que el hub recibio eventos:
-
-```text
-http://localhost:3000/events/source/crud-plantas
-http://localhost:3000/events/entity/plant
-http://localhost:3000/stats
-http://localhost:3000/health
-```
+1. **Pruebas unitarias:** en `crud-plantas` correr `pytest -v` -> 15 passed.
+2. **CRUD funcional:** en la web crear, listar, editar y eliminar una planta.
+3. **Seguridad (API-Key):**
+   ```bash
+   curl -i http://localhost:4000/plantas                               # 401 sin clave
+   curl http://localhost:4000/plantas -H "X-FIS-EPN-KEY: fis-epn-2026" # 200 con clave
+   ```
+4. **Respuesta a entrada invalida (400):**
+   ```bash
+   curl -X POST http://localhost:4000/plantas -H "X-FIS-EPN-KEY: fis-epn-2026" \
+     -H "Content-Type: application/json" \
+     -d '{"nombre":"<script>alert(1)</script>","tipo":"T","frecuencia_riego":"x","luz_requerida":"y"}'
+   ```
+5. **Logs de auditoria:** `tail -f logs/audit.log` (JSON con niveles y timestamp ISO 8601).
+6. **Integracion con el hub:**
+   ```text
+   http://localhost:3000/events/source/crud-plantas
+   http://localhost:3000/events/entity/plant
+   http://localhost:3000/stats
+   ```
 
 ## Speech corto
 
-Buenas tardes. Mi proyecto CRUD es un Catalogo de Plantas de Interior. Lo construi en Python con Flask y SQLite. Cada vez que creo, consulto, actualizo o elimino una planta, el CRUD envia automaticamente un evento al EPN Event Manager mediante `POST /events`.
+Buenas tardes. Mi proyecto es un Catalogo de Plantas de Interior construido en
+Python con Flask y SQLite, integrado al EPN Event Manager por `POST /events`. Para
+el examen lo instrumente para que sea robusto, observable y seguro, aplicando los
+cuatro tipos de mantenimiento sobre mi propio CRUD.
 
-Para la prueba de vida, aqui se ve la interfaz web del CRUD en `localhost:4000`. Al crear una planta se envia un evento `CREATE`; al listar o consultar se envia `QUERY`; al editar se envia `UPDATE`; y al eliminar se envia `DELETE`. Luego verifico en el hub con `localhost:3000/events/source/crud-plantas`, donde aparecen los eventos registrados por mi aplicacion.
+**Correctivo:** reemplace los `print()` por logs estructurados con Loguru. Cada
+operacion se registra en consola y en `logs/audit.log` en formato JSON, con niveles
+INFO/WARNING/ERROR y timestamp ISO 8601, lo que da trazabilidad y auditoria.
 
-En mantenimiento correctivo corregi un error real: los eventos `DELETE` respondian como exitosos, pero no se guardaban porque el codigo creaba la entidad y retornaba antes de hacer `save`. La solucion fue guardar la entidad con `await this.deleteRepo.save(ev)`.
+**Adaptativo:** adapte el sistema a una nueva regla institucional: la API solo se
+consume con la clave `X-FIS-EPN-KEY`; sin ella responde 401. Ademas externalice la
+configuracion (puerto, base de datos, URL del hub y clave) a un archivo `.env`.
 
-En mantenimiento adaptativo ajuste el sistema al nuevo estandar de entorno: `/health` ahora responde con `status: "UP"`, version, servicio y timestamp ISO 8601 UTC. Tambien las fechas de eventos se guardan con `toISOString()`.
+**Perfectivo:** agregue una suite de 15 pruebas con PyTest y documentacion
+estandarizada con OpenAPI/Swagger en `/docs` mas una coleccion Postman. Esto mejora
+la mantenibilidad y facilita la revision tecnica sin cambiar el comportamiento.
 
-En mantenimiento perfectivo mejore las estadisticas. Antes no se contaban los eventos `QUERY`; ahora `GET /stats` cuenta las cuatro tablas en paralelo con `Promise.all` y agrega porcentajes por tipo de evento.
+**Preventivo:** reforce la programacion defensiva con sanitizacion anti XSS y SQL
+injection, limites de longitud, consultas parametrizadas y manejo de errores
+granular con respuestas 400/401/404/500 uniformes.
 
-En mantenimiento preventivo agregue validaciones con `class-validator`, `ValidationPipe`, limite de body de 256 KB y validacion del parametro `entity`. Esto evita payloads invalidos, campos vacios, acciones no permitidas y errores 500 innecesarios.
-
-Con esto se cumplen los cuatro tipos de mantenimiento: correctivo porque arregla un fallo, adaptativo porque responde a una nueva regla externa, perfectivo porque mejora una funcion existente y preventivo porque reduce riesgos futuros.
+Asi cumplo los cuatro tipos: correctivo arregla una debilidad de trazabilidad,
+adaptativo responde a una nueva regla externa, perfectivo agrega valor de
+mantenibilidad y preventivo reduce riesgos futuros.
 
 ## Si solo se ve la terminal
 
-La terminal solo demuestra que el servidor esta corriendo. Para que la sustentacion sea visual, abre `http://localhost:4000` en el navegador. Esa pantalla permite operar el CRUD sin escribir comandos. La terminal queda como evidencia tecnica: muestra que Flask recibio las peticiones y que se intento registrar cada evento en el Event Manager.
+La terminal demuestra que el servidor corre y muestra los logs estructurados en
+vivo. Para la parte visual, abrir `http://localhost:4000` (operar el CRUD) y
+`http://localhost:4000/docs` (documentacion interactiva). El archivo
+`logs/audit.log` queda como evidencia de auditoria con marcas de tiempo.

@@ -1,24 +1,31 @@
 # Catalogo de Plantas de Interior - CRUD EPN FIS
 
-**Taller:** Construccion de Software - Mantenimiento  
-**Tema:** Gestion de Plantas de Interior  
-**Framework:** Python 3 + Flask + SQLite  
+**Examen Practico:** Mantenimiento de Software
+**Tema:** Catalogo de Plantas de Interior (Hogar)
+**Stack:** Python 3 + Flask + SQLite
 **Integracion:** EPN Event Manager Hub por `POST /events`
+**Seguridad:** API-Key obligatoria `X-FIS-EPN-KEY`
 
-## Instalacion rapida
+Este CRUD fue instrumentado para ser **robusto, observable y seguro** segun los
+requisitos del examen: pruebas unitarias, logs estructurados de auditoria y
+documentacion estandarizada.
+
+## Instalacion y ejecucion
 
 ```bash
-pip install flask requests
+cd "T. Clase3/crud-plantas"
+pip install -r requirements.txt
+cp .env.example .env          # ajustar puerto / API-Key si se desea
 python crud_plantas.py
 ```
 
-El CRUD queda disponible en:
+Disponible en:
 
 - Interfaz web: `http://localhost:4000`
-- API REST: `http://localhost:4000/plantas`
-- Health check: `http://localhost:4000/health`
+- Documentacion Swagger: `http://localhost:4000/docs`
+- Health check (publico): `http://localhost:4000/health`
 
-Antes de probar la integracion completa, levantar tambien el hub:
+Para la integracion completa, levantar tambien el hub:
 
 ```bash
 cd ../epn-event-manager
@@ -26,85 +33,95 @@ npm install
 npm run start:dev
 ```
 
+## Configuracion externa (.env)
+
+| Variable | Default | Descripcion |
+| --- | --- | --- |
+| `PORT` | 4000 | Puerto del CRUD |
+| `DB_PATH` | plantas.db | Ruta del SQLite |
+| `EVENT_MANAGER_URL` | http://localhost:3000 | URL del hub |
+| `API_KEY_HEADER` | X-FIS-EPN-KEY | Cabecera de seguridad |
+| `FIS_EPN_API_KEY` | fis-epn-2026 | Clave esperada |
+| `REQUIRE_API_KEY` | true | Exigir API-Key en la API |
+| `LOG_FILE_PATH` | logs/audit.log | Archivo de auditoria |
+| `LOG_LEVEL` | INFO | Nivel minimo de log |
+| `SEND_EVENTS` | true | Enviar eventos al hub |
+
+## Seguridad por API-Key
+
+Todos los endpoints de datos exigen la cabecera `X-FIS-EPN-KEY`. Las rutas
+publicas son `/`, `/health`, `/openapi.json` y `/docs`.
+
+```bash
+# Sin clave -> 401 Unauthorized
+curl -i http://localhost:4000/plantas
+
+# Con clave -> 200 OK
+curl http://localhost:4000/plantas -H "X-FIS-EPN-KEY: fis-epn-2026"
+```
+
 ## Entidad: Planta de Interior
 
-| Campo | Tipo | Requerido | Descripcion |
+| Campo | Tipo | Requerido | Limite |
 | --- | --- | --- | --- |
-| `id` | int | auto | Clave primaria |
-| `nombre` | string | si | Nombre de la planta |
-| `tipo` | string | si | Categoria, por ejemplo Tropical o Suculenta |
-| `frecuencia_riego` | string | si | Frecuencia de riego |
-| `luz_requerida` | string | si | Tipo de luz necesaria |
-| `descripcion` | string | no | Detalle opcional |
-| `created_at` | ISO date | auto | Fecha de creacion |
-| `updated_at` | ISO date | auto | Ultima modificacion |
+| `id` | int | auto | - |
+| `nombre` | string | si | 100 |
+| `tipo` | string | si | 50 |
+| `frecuencia_riego` | string | si | 80 |
+| `luz_requerida` | string | si | 80 |
+| `descripcion` | string | no | 250 |
+| `created_at` | ISO date | auto | - |
+| `updated_at` | ISO date | auto | - |
 
 ## Endpoints
 
-### Crear planta
+| Metodo | Ruta | Evento al hub | Descripcion |
+| --- | --- | --- | --- |
+| GET | `/plantas` | QUERY | Listar todas |
+| GET | `/plantas/<id>` | QUERY | Obtener una |
+| POST | `/plantas` | CREATE | Crear |
+| PUT | `/plantas/<id>` | UPDATE | Actualizar |
+| DELETE | `/plantas/<id>` | DELETE | Eliminar |
+| GET | `/health` | - | Estado (publico) |
+| GET | `/docs` | - | Swagger UI (publico) |
 
-```powershell
-curl.exe -X POST http://localhost:4000/plantas -H "Content-Type: application/json" -d "{\"nombre\":\"Pothos Dorado\",\"tipo\":\"Tropical\",\"frecuencia_riego\":\"Cada 7 dias\",\"luz_requerida\":\"Luz indirecta\",\"descripcion\":\"Ideal para interiores\"}"
+### Ejemplo: crear planta
+
+```bash
+curl -X POST http://localhost:4000/plantas \
+  -H "X-FIS-EPN-KEY: fis-epn-2026" \
+  -H "Content-Type: application/json" \
+  -d '{"nombre":"Pothos Dorado","tipo":"Tropical","frecuencia_riego":"Cada 7 dias","luz_requerida":"Luz indirecta","descripcion":"Ideal para interiores"}'
 ```
 
-Envia evento `CREATE` al Event Manager.
+## Logs estructurados de auditoria
 
-### Listar plantas
+Cada operacion se registra con Loguru en consola y en `logs/audit.log` (JSON, una
+linea por evento) con niveles INFO / WARNING / ERROR y timestamp ISO 8601.
 
-```powershell
-curl.exe http://localhost:4000/plantas
+```bash
+tail -f logs/audit.log
 ```
 
-Envia evento `QUERY` al Event Manager.
+## Pruebas unitarias
 
-### Obtener una planta
-
-```powershell
-curl.exe http://localhost:4000/plantas/1
+```bash
+pip install -r requirements.txt
+pytest -v
 ```
 
-Envia evento `QUERY` al Event Manager.
+Cubren: seguridad por API-Key, validacion de campos, sanitizacion anti XSS/SQLi,
+ciclo CRUD completo, integridad de IDs y respuestas 404.
 
-### Actualizar planta
+## Documentacion de la API
 
-```powershell
-curl.exe -X PUT http://localhost:4000/plantas/1 -H "Content-Type: application/json" -d "{\"frecuencia_riego\":\"Cada 10 dias\"}"
-```
+- **Swagger / OpenAPI:** `http://localhost:4000/docs` (spec en `docs/openapi.json`)
+- **Coleccion Postman:** `postman/crud-plantas.postman_collection.json`
 
-Envia evento `UPDATE` con el estado antes y despues.
+## Verificar integracion con el hub
 
-### Eliminar planta
-
-```powershell
-curl.exe -X DELETE http://localhost:4000/plantas/1
-```
-
-Envia evento `DELETE` con los datos eliminados.
-
-## Evento enviado al hub
-
-```json
-{
-  "source": "crud-plantas",
-  "entity": "plant",
-  "action": "CREATE",
-  "title": "Planta registrada en catalogo",
-  "description": "Se registro la planta Pothos Dorado de tipo Tropical",
-  "payload": {
-    "id": 1,
-    "nombre": "Pothos Dorado",
-    "tipo": "Tropical"
-  }
-}
-```
-
-## Verificar integracion
-
-Con ambos servidores activos:
-
-```powershell
-curl.exe http://localhost:3000/events
-curl.exe http://localhost:3000/events/source/crud-plantas
-curl.exe http://localhost:3000/events/entity/plant
-curl.exe http://localhost:3000/stats
+```bash
+curl http://localhost:3000/events/source/crud-plantas
+curl http://localhost:3000/events/entity/plant
+curl http://localhost:3000/stats
 ```

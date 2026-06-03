@@ -1,0 +1,13 @@
+# Entorno y secretos
+.env
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Datos y logs generados en ejecucion
+plantas.db
+logs/
