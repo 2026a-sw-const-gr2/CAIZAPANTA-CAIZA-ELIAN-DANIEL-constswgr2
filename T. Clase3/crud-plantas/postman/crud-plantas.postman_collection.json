@@ -1,0 +1,83 @@
+{
+  "info": {
+    "name": "CRUD Plantas de Interior - EPN FIS",
+    "description": "Coleccion para probar el CRUD de Plantas de Interior. Usa las variables {{base_url}} y {{api_key}}. Todos los endpoints de datos requieren la cabecera X-FIS-EPN-KEY.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:4000" },
+    { "key": "api_key", "value": "fis-epn-2026" }
+  ],
+  "item": [
+    {
+      "name": "Health (publico)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": { "raw": "{{base_url}}/health", "host": ["{{base_url}}"], "path": ["health"] }
+      }
+    },
+    {
+      "name": "Listar plantas",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "X-FIS-EPN-KEY", "value": "{{api_key}}" }],
+        "url": { "raw": "{{base_url}}/plantas", "host": ["{{base_url}}"], "path": ["plantas"] }
+      }
+    },
+    {
+      "name": "Crear planta",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-FIS-EPN-KEY", "value": "{{api_key}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"nombre\": \"Pothos Dorado\",\n  \"tipo\": \"Tropical\",\n  \"frecuencia_riego\": \"Cada 7 dias\",\n  \"luz_requerida\": \"Luz indirecta\",\n  \"descripcion\": \"Ideal para interiores\"\n}"
+        },
+        "url": { "raw": "{{base_url}}/plantas", "host": ["{{base_url}}"], "path": ["plantas"] }
+      }
+    },
+    {
+      "name": "Obtener planta por ID",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "X-FIS-EPN-KEY", "value": "{{api_key}}" }],
+        "url": { "raw": "{{base_url}}/plantas/1", "host": ["{{base_url}}"], "path": ["plantas", "1"] }
+      }
+    },
+    {
+      "name": "Actualizar planta",
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-FIS-EPN-KEY", "value": "{{api_key}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"frecuencia_riego\": \"Cada 10 dias\"\n}"
+        },
+        "url": { "raw": "{{base_url}}/plantas/1", "host": ["{{base_url}}"], "path": ["plantas", "1"] }
+      }
+    },
+    {
+      "name": "Eliminar planta",
+      "request": {
+        "method": "DELETE",
+        "header": [{ "key": "X-FIS-EPN-KEY", "value": "{{api_key}}" }],
+        "url": { "raw": "{{base_url}}/plantas/1", "host": ["{{base_url}}"], "path": ["plantas", "1"] }
+      }
+    },
+    {
+      "name": "Listar sin API-Key (espera 401)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": { "raw": "{{base_url}}/plantas", "host": ["{{base_url}}"], "path": ["plantas"] }
+      }
+    }
+  ]
+}

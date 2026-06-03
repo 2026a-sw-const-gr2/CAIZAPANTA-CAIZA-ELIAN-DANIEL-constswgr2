@@ -1,29 +1,38 @@
 """
-CRUD: Catalogo de Plantas de Interior
-Taller: Construccion de Software - Mantenimiento | EPN FIS
+CRUD: Catalogo de Plantas de Interior (Hogar)
+Examen Practico - Mantenimiento de Software | EPN FIS
 Integracion: EPN Event Manager Hub (POST /events)
 
+Instrumentacion obligatoria del examen:
+  - CORRECTIVO  : logs estructurados de auditoria (Loguru) + trazabilidad ISO 8601.
+  - ADAPTATIVO  : seguridad por API-Key (X-FIS-EPN-KEY) + configuracion externa (.env).
+  - PERFECTIVO  : suite de pruebas (PyTest) + documentacion OpenAPI/Swagger y Postman.
+  - PREVENTIVO  : sanitizacion rigurosa (anti XSS/SQLi) + manejo de errores granular.
+
 Uso:
-    pip install flask requests
+    pip install -r requirements.txt
+    cp .env.example .env        # ajustar puerto / API-Key si se desea
     python crud_plantas.py
 
-Abrir en navegador:
-    http://localhost:4000
+Documentacion interactiva:
+    http://localhost:4000/docs
 """
 
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
 
 import requests
-from flask import Flask, jsonify, render_template_string, request
+from flask import Flask, Response, jsonify, request, send_file
+from flask_swagger_ui import get_swaggerui_blueprint
 
+from config import BASE_DIR, build_config
+from logger import log_event, setup_logger
+from security import parse_plant_payload
 
-app = Flask(__name__)
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.getenv("DB_PATH", os.path.join(BASE_DIR, "plantas.db"))
-EVENT_MANAGER_URL = os.getenv("EVENT_MANAGER_URL", "http://localhost:3000")
-PORT = int(os.getenv("PORT", "4000"))
+# Rutas publicas que NO exigen API-Key (UI, salud y documentacion).
+PUBLIC_PATHS = {"/", "/health", "/openapi.json", "/favicon.ico"}
 
 
 INDEX_HTML = """
@@ -155,7 +164,7 @@ INDEX_HTML = """
 <body>
   <header>
     <h1>Catalogo de Plantas de Interior</h1>
-    <p>CRUD personal conectado al EPN Event Manager por POST /events.</p>
+    <p>CRUD personal conectado al EPN Event Manager por POST /events. API protegida con X-FIS-EPN-KEY.</p>
   </header>
 
   <main>
@@ -213,6 +222,28 @@ INDEX_HTML = """
   </main>
 
   <script>
+    const API_KEY = __API_KEY__;
+    const API_KEY_HEADER = __API_KEY_HEADER__;
+
+    // Todas las llamadas a la API agregan la cabecera de seguridad.
+    function apiFetch(url, options) {
+      options = options || {};
+      const headers = Object.assign({}, options.headers || {});
+      headers[API_KEY_HEADER] = API_KEY;
+      options.headers = headers;
+      return fetch(url, options);
+    }
+
+    // Escapa texto para evitar inyeccion de HTML en el frontend (anti XSS).
+    function escapeHtml(value) {
+      return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
     const form = document.getElementById('plantForm');
     const lastResponse = document.getElementById('lastResponse');
 
@@ -247,22 +278,22 @@ INDEX_HTML = """
     }
 
     async function loadPlants() {
-      const response = await fetch('/plantas');
+      const response = await apiFetch('/plantas');
       const json = await response.json();
       showResponse(json);
 
       const rows = document.getElementById('plantRows');
       rows.innerHTML = '';
-      document.getElementById('status').textContent = json.total + ' planta(s) encontradas';
+      document.getElementById('status').textContent = (json.total || 0) + ' planta(s) encontradas';
 
-      json.data.forEach((plant) => {
+      (json.data || []).forEach((plant) => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td>${plant.id}</td>
-          <td>${plant.nombre}</td>
-          <td>${plant.tipo}</td>
-          <td>${plant.frecuencia_riego}</td>
-          <td>${plant.luz_requerida}</td>
+          <td>${escapeHtml(plant.id)}</td>
+          <td>${escapeHtml(plant.nombre)}</td>
+          <td>${escapeHtml(plant.tipo)}</td>
+          <td>${escapeHtml(plant.frecuencia_riego)}</td>
+          <td>${escapeHtml(plant.luz_requerida)}</td>
           <td class="row-actions">
             <button class="secondary" data-action="edit">Editar</button>
             <button class="danger" data-action="delete">Eliminar</button>
@@ -275,7 +306,7 @@ INDEX_HTML = """
     }
 
     async function deletePlant(id) {
-      const response = await fetch('/plantas/' + id, { method: 'DELETE' });
+      const response = await apiFetch('/plantas/' + id, { method: 'DELETE' });
       const json = await response.json();
       showResponse(json);
       await loadPlants();
@@ -284,7 +315,7 @@ INDEX_HTML = """
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const id = document.getElementById('plantId').value;
-      const response = await fetch(id ? '/plantas/' + id : '/plantas', {
+      const response = await apiFetch(id ? '/plantas/' + id : '/plantas', {
         method: id ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payloadFromForm())
@@ -305,17 +336,18 @@ INDEX_HTML = """
 
 
 def now_iso():
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    """Timestamp ISO 8601 UTC con sufijo Z (estandar institucional EPN)."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
+def get_db(db_path):
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def init_db():
-    with get_db() as conn:
+def init_db(db_path):
+    with get_db(db_path) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS plantas (
@@ -331,34 +363,18 @@ def init_db():
             """
         )
         conn.commit()
-    print(f"[DB] Base de datos lista: {DB_PATH}")
+    log_event("INFO", "DB_READY", "Base de datos lista", db_path=db_path)
 
 
 def row_to_dict(row):
     return dict(row) if row else None
 
 
-def validate_text(data, field, max_length, required=True):
-    value = data.get(field)
-    if value is None:
-        if required:
-            return None, f"{field} es obligatorio"
-        return "", None
+def send_event(config, action, title, description, payload):
+    """Envia un evento al EPN Event Manager. No bloquea el CRUD si el hub falla."""
+    if not config.get("SEND_EVENTS", True):
+        return
 
-    if not isinstance(value, str):
-        return None, f"{field} debe ser texto"
-
-    value = value.strip()
-    if required and not value:
-        return None, f"{field} es obligatorio"
-
-    if len(value) > max_length:
-        return None, f"{field} no puede superar {max_length} caracteres"
-
-    return value, None
-
-
-def send_event(action, title, description, payload):
     body = {
         "source": "crud-plantas",
         "entity": "plant",
@@ -369,231 +385,320 @@ def send_event(action, title, description, payload):
     }
 
     try:
-        response = requests.post(f"{EVENT_MANAGER_URL}/events", json=body, timeout=5)
-        print(f"[EventManager] {action} {title} -> HTTP {response.status_code}")
+        response = requests.post(
+            f"{config['EVENT_MANAGER_URL']}/events", json=body, timeout=5
+        )
+        log_event(
+            "INFO",
+            "EVENT_SENT",
+            f"Evento {action} enviado al hub",
+            status=response.status_code,
+            title=title,
+        )
     except requests.exceptions.RequestException as exc:
-        print(f"[EventManager] No se pudo registrar el evento '{title}': {exc}")
-
-
-@app.route("/", methods=["GET"])
-def index():
-    return render_template_string(INDEX_HTML)
-
-
-@app.route("/plantas", methods=["GET"])
-def listar_plantas():
-    try:
-        with get_db() as conn:
-            rows = conn.execute("SELECT * FROM plantas ORDER BY id DESC").fetchall()
-        plantas = [row_to_dict(row) for row in rows]
-
-        send_event(
-            "QUERY",
-            "Consulta de catalogo completo",
-            f"Se consultaron {len(plantas)} plantas del catalogo",
-            {"count": len(plantas)},
+        log_event(
+            "WARNING",
+            "EVENT_FAILED",
+            f"No se pudo registrar el evento '{title}' en el hub",
+            error=str(exc),
         )
-        return jsonify({"success": True, "total": len(plantas), "data": plantas})
-    except Exception as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
 
 
-@app.route("/plantas/<int:plant_id>", methods=["GET"])
-def obtener_planta(plant_id):
-    try:
-        with get_db() as conn:
-            row = conn.execute("SELECT * FROM plantas WHERE id = ?", (plant_id,)).fetchone()
+def create_app(overrides=None):
+    """Application factory. Permite a las pruebas inyectar configuracion."""
+    config = build_config(overrides)
+    setup_logger(config["LOG_FILE_PATH"], config["LOG_LEVEL"])
 
-        if not row:
-            return jsonify({"success": False, "error": "Planta no encontrada"}), 404
+    app = Flask(__name__)
+    app.config.update(config)
 
-        planta = row_to_dict(row)
-        send_event(
-            "QUERY",
-            "Consulta de planta individual",
-            f"Se consulto la planta {planta['nombre']}",
-            {"id": planta["id"], "nombre": planta["nombre"]},
+    init_db(config["DB_PATH"])
+
+    # Documentacion interactiva Swagger UI en /docs leyendo /openapi.json.
+    swaggerui = get_swaggerui_blueprint(
+        "/docs", "/openapi.json", config={"app_name": "CRUD Plantas de Interior"}
+    )
+    app.register_blueprint(swaggerui, url_prefix="/docs")
+
+    _register_security(app)
+    _register_routes(app)
+    _register_error_handlers(app)
+
+    return app
+
+
+def _register_security(app):
+    """Mantenimiento ADAPTATIVO: exige la cabecera X-FIS-EPN-KEY en la API."""
+
+    @app.before_request
+    def enforce_api_key():
+        if not app.config["REQUIRE_API_KEY"]:
+            return None
+
+        path = request.path
+        if path in PUBLIC_PATHS or path.startswith("/docs"):
+            return None
+
+        provided = request.headers.get(app.config["API_KEY_HEADER"])
+        if not provided or provided != app.config["FIS_EPN_API_KEY"]:
+            log_event(
+                "WARNING",
+                "AUTH_DENIED",
+                "Solicitud rechazada por API-Key invalida o ausente",
+                path=path,
+                method=request.method,
+                ip=request.remote_addr,
+            )
+            return (
+                jsonify({"success": False, "error": "API-Key invalida o ausente"}),
+                401,
+            )
+        return None
+
+
+def _register_routes(app):
+    @app.route("/", methods=["GET"])
+    def index():
+        html = (
+            INDEX_HTML
+            .replace("__API_KEY__", json.dumps(app.config["FIS_EPN_API_KEY"]))
+            .replace("__API_KEY_HEADER__", json.dumps(app.config["API_KEY_HEADER"]))
         )
-        return jsonify({"success": True, "data": planta})
-    except Exception as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
+        return Response(html, mimetype="text/html")
 
+    @app.route("/openapi.json", methods=["GET"])
+    def openapi_spec():
+        return send_file(os.path.join(BASE_DIR, "docs", "openapi.json"))
 
-@app.route("/plantas", methods=["POST"])
-def crear_planta():
-    try:
-        data = request.get_json(force=True, silent=True) or {}
-        parsed, error = parse_plant_payload(data)
+    @app.route("/health", methods=["GET"])
+    def health():
+        return jsonify(
+            {
+                "status": "UP",
+                "service": "crud-plantas",
+                "description": "Catalogo de Plantas de Interior",
+                "timestamp": now_iso(),
+                "version": "2.0.0",
+            }
+        )
+
+    @app.route("/plantas", methods=["GET"])
+    def listar_plantas():
+        try:
+            with get_db(app.config["DB_PATH"]) as conn:
+                rows = conn.execute("SELECT * FROM plantas ORDER BY id DESC").fetchall()
+            plantas = [row_to_dict(row) for row in rows]
+
+            log_event(
+                "INFO",
+                "QUERY",
+                "Consulta de catalogo completo",
+                count=len(plantas),
+                ip=request.remote_addr,
+            )
+            send_event(
+                app.config,
+                "QUERY",
+                "Consulta de catalogo completo",
+                f"Se consultaron {len(plantas)} plantas del catalogo",
+                {"count": len(plantas)},
+            )
+            return jsonify({"success": True, "total": len(plantas), "data": plantas})
+        except sqlite3.Error as exc:
+            log_event("ERROR", "DB_ERROR", "Fallo al listar plantas", error=str(exc))
+            return jsonify({"success": False, "error": "Error de base de datos"}), 500
+
+    @app.route("/plantas/<int:plant_id>", methods=["GET"])
+    def obtener_planta(plant_id):
+        try:
+            with get_db(app.config["DB_PATH"]) as conn:
+                row = conn.execute(
+                    "SELECT * FROM plantas WHERE id = ?", (plant_id,)
+                ).fetchone()
+
+            if not row:
+                log_event("WARNING", "NOT_FOUND", "Planta inexistente", id=plant_id)
+                return jsonify({"success": False, "error": "Planta no encontrada"}), 404
+
+            planta = row_to_dict(row)
+            log_event("INFO", "QUERY", "Consulta de planta individual", id=plant_id)
+            send_event(
+                app.config,
+                "QUERY",
+                "Consulta de planta individual",
+                f"Se consulto la planta {planta['nombre']}",
+                {"id": planta["id"], "nombre": planta["nombre"]},
+            )
+            return jsonify({"success": True, "data": planta})
+        except sqlite3.Error as exc:
+            log_event("ERROR", "DB_ERROR", "Fallo al obtener planta", error=str(exc))
+            return jsonify({"success": False, "error": "Error de base de datos"}), 500
+
+    @app.route("/plantas", methods=["POST"])
+    def crear_planta():
+        data = request.get_json(force=True, silent=True)
+        parsed, error = parse_plant_payload(data if data is not None else {})
         if error:
+            log_event("WARNING", "VALIDATION", "Rechazo en creacion", reason=error)
             return jsonify({"success": False, "error": error}), 400
 
-        timestamp = now_iso()
-        with get_db() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO plantas (
-                    nombre, tipo, frecuencia_riego, luz_requerida,
-                    descripcion, created_at, updated_at
+        try:
+            timestamp = now_iso()
+            with get_db(app.config["DB_PATH"]) as conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO plantas (
+                        nombre, tipo, frecuencia_riego, luz_requerida,
+                        descripcion, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        parsed["nombre"],
+                        parsed["tipo"],
+                        parsed["frecuencia_riego"],
+                        parsed["luz_requerida"],
+                        parsed["descripcion"],
+                        timestamp,
+                        timestamp,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    parsed["nombre"],
-                    parsed["tipo"],
-                    parsed["frecuencia_riego"],
-                    parsed["luz_requerida"],
-                    parsed["descripcion"],
-                    timestamp,
-                    timestamp,
-                ),
+                conn.commit()
+                nueva = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM plantas WHERE id = ?", (cursor.lastrowid,)
+                    ).fetchone()
+                )
+
+            log_event("INFO", "CREATE", "Planta registrada", id=nueva["id"], nombre=nueva["nombre"])
+            send_event(
+                app.config,
+                "CREATE",
+                "Planta registrada en catalogo",
+                f"Se registro la planta {nueva['nombre']} de tipo {nueva['tipo']}",
+                nueva,
             )
-            conn.commit()
-            nueva = row_to_dict(
-                conn.execute("SELECT * FROM plantas WHERE id = ?", (cursor.lastrowid,)).fetchone()
+            return jsonify({"success": True, "data": nueva}), 201
+        except sqlite3.Error as exc:
+            log_event("ERROR", "DB_ERROR", "Fallo al crear planta", error=str(exc))
+            return jsonify({"success": False, "error": "Error de base de datos"}), 500
+
+    @app.route("/plantas/<int:plant_id>", methods=["PUT"])
+    def actualizar_planta(plant_id):
+        try:
+            with get_db(app.config["DB_PATH"]) as conn:
+                row = conn.execute(
+                    "SELECT * FROM plantas WHERE id = ?", (plant_id,)
+                ).fetchone()
+
+            if not row:
+                log_event("WARNING", "NOT_FOUND", "Planta inexistente al actualizar", id=plant_id)
+                return jsonify({"success": False, "error": "Planta no encontrada"}), 404
+
+            antes = row_to_dict(row)
+            data = request.get_json(force=True, silent=True) or {}
+            merged = {**antes, **data}
+            parsed, error = parse_plant_payload(merged)
+            if error:
+                log_event("WARNING", "VALIDATION", "Rechazo en actualizacion", reason=error)
+                return jsonify({"success": False, "error": error}), 400
+
+            with get_db(app.config["DB_PATH"]) as conn:
+                conn.execute(
+                    """
+                    UPDATE plantas
+                    SET nombre = ?, tipo = ?, frecuencia_riego = ?,
+                        luz_requerida = ?, descripcion = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        parsed["nombre"],
+                        parsed["tipo"],
+                        parsed["frecuencia_riego"],
+                        parsed["luz_requerida"],
+                        parsed["descripcion"],
+                        now_iso(),
+                        plant_id,
+                    ),
+                )
+                conn.commit()
+                despues = row_to_dict(
+                    conn.execute(
+                        "SELECT * FROM plantas WHERE id = ?", (plant_id,)
+                    ).fetchone()
+                )
+
+            log_event("INFO", "UPDATE", "Planta actualizada", id=plant_id)
+            send_event(
+                app.config,
+                "UPDATE",
+                "Planta actualizada",
+                f"Se actualizaron los datos de la planta {despues['nombre']}",
+                {"antes": antes, "despues": despues},
             )
+            return jsonify({"success": True, "data": despues})
+        except sqlite3.Error as exc:
+            log_event("ERROR", "DB_ERROR", "Fallo al actualizar planta", error=str(exc))
+            return jsonify({"success": False, "error": "Error de base de datos"}), 500
 
-        send_event(
-            "CREATE",
-            "Planta registrada en catalogo",
-            f"Se registro la planta {nueva['nombre']} de tipo {nueva['tipo']}",
-            nueva,
-        )
-        return jsonify({"success": True, "data": nueva}), 201
-    except Exception as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
+    @app.route("/plantas/<int:plant_id>", methods=["DELETE"])
+    def eliminar_planta(plant_id):
+        try:
+            with get_db(app.config["DB_PATH"]) as conn:
+                row = conn.execute(
+                    "SELECT * FROM plantas WHERE id = ?", (plant_id,)
+                ).fetchone()
 
+            if not row:
+                log_event("WARNING", "NOT_FOUND", "Planta inexistente al eliminar", id=plant_id)
+                return jsonify({"success": False, "error": "Planta no encontrada"}), 404
 
-@app.route("/plantas/<int:plant_id>", methods=["PUT"])
-def actualizar_planta(plant_id):
-    try:
-        with get_db() as conn:
-            row = conn.execute("SELECT * FROM plantas WHERE id = ?", (plant_id,)).fetchone()
+            planta = row_to_dict(row)
+            with get_db(app.config["DB_PATH"]) as conn:
+                conn.execute("DELETE FROM plantas WHERE id = ?", (plant_id,))
+                conn.commit()
 
-        if not row:
-            return jsonify({"success": False, "error": "Planta no encontrada"}), 404
-
-        antes = row_to_dict(row)
-        data = request.get_json(force=True, silent=True) or {}
-        merged = {**antes, **data}
-        parsed, error = parse_plant_payload(merged)
-        if error:
-            return jsonify({"success": False, "error": error}), 400
-
-        with get_db() as conn:
-            conn.execute(
-                """
-                UPDATE plantas
-                SET nombre = ?, tipo = ?, frecuencia_riego = ?,
-                    luz_requerida = ?, descripcion = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    parsed["nombre"],
-                    parsed["tipo"],
-                    parsed["frecuencia_riego"],
-                    parsed["luz_requerida"],
-                    parsed["descripcion"],
-                    now_iso(),
-                    plant_id,
-                ),
+            log_event("INFO", "DELETE", "Planta eliminada", id=plant_id, nombre=planta["nombre"])
+            send_event(
+                app.config,
+                "DELETE",
+                "Planta eliminada del catalogo",
+                f"Se elimino la planta {planta['nombre']}",
+                planta,
             )
-            conn.commit()
-            despues = row_to_dict(
-                conn.execute("SELECT * FROM plantas WHERE id = ?", (plant_id,)).fetchone()
+            return jsonify(
+                {"success": True, "message": f"Planta {planta['nombre']} eliminada"}
             )
-
-        send_event(
-            "UPDATE",
-            "Planta actualizada",
-            f"Se actualizaron los datos de la planta {despues['nombre']}",
-            {"antes": antes, "despues": despues},
-        )
-        return jsonify({"success": True, "data": despues})
-    except Exception as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
+        except sqlite3.Error as exc:
+            log_event("ERROR", "DB_ERROR", "Fallo al eliminar planta", error=str(exc))
+            return jsonify({"success": False, "error": "Error de base de datos"}), 500
 
 
-@app.route("/plantas/<int:plant_id>", methods=["DELETE"])
-def eliminar_planta(plant_id):
-    try:
-        with get_db() as conn:
-            row = conn.execute("SELECT * FROM plantas WHERE id = ?", (plant_id,)).fetchone()
+def _register_error_handlers(app):
+    @app.errorhandler(404)
+    def not_found(_error):
+        return jsonify({"success": False, "error": "Ruta no encontrada"}), 404
 
-        if not row:
-            return jsonify({"success": False, "error": "Planta no encontrada"}), 404
+    @app.errorhandler(405)
+    def method_not_allowed(_error):
+        return jsonify({"success": False, "error": "Metodo no permitido"}), 405
 
-        planta = row_to_dict(row)
-        with get_db() as conn:
-            conn.execute("DELETE FROM plantas WHERE id = ?", (plant_id,))
-            conn.commit()
-
-        send_event(
-            "DELETE",
-            "Planta eliminada del catalogo",
-            f"Se elimino la planta {planta['nombre']}",
-            planta,
-        )
-        return jsonify({"success": True, "message": f"Planta {planta['nombre']} eliminada"})
-    except Exception as exc:
-        return jsonify({"success": False, "error": str(exc)}), 500
-
-
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify(
-        {
-            "status": "UP",
-            "service": "crud-plantas",
-            "description": "Catalogo de Plantas de Interior",
-            "timestamp": now_iso(),
-            "version": "1.0.0",
-        }
-    )
-
-
-@app.errorhandler(404)
-def not_found(_error):
-    return jsonify({"success": False, "error": "Ruta no encontrada"}), 404
-
-
-def parse_plant_payload(data):
-    parsed = {}
-    limits = {
-        "nombre": 100,
-        "tipo": 50,
-        "frecuencia_riego": 80,
-        "luz_requerida": 80,
-        "descripcion": 250,
-    }
-
-    for field in ["nombre", "tipo", "frecuencia_riego", "luz_requerida"]:
-        parsed[field], error = validate_text(data, field, limits[field])
-        if error:
-            return None, error
-
-    parsed["descripcion"], error = validate_text(
-        data, "descripcion", limits["descripcion"], required=False
-    )
-    if error:
-        return None, error
-
-    return parsed, None
+    @app.errorhandler(500)
+    def internal_error(error):
+        log_event("ERROR", "SERVER_ERROR", "Error interno no controlado", error=str(error))
+        return jsonify({"success": False, "error": "Error interno del servidor"}), 500
 
 
 if __name__ == "__main__":
-    init_db()
-    print()
-    print("CRUD - Catalogo de Plantas de Interior")
-    print(f"URL: http://localhost:{PORT}")
-    print(f"Event Manager: {EVENT_MANAGER_URL}")
-    print()
-    print("Endpoints:")
-    print("GET    /")
-    print("GET    /plantas")
-    print("GET    /plantas/<id>")
-    print("POST   /plantas")
-    print("PUT    /plantas/<id>")
-    print("DELETE /plantas/<id>")
-    print("GET    /health")
-    print()
-    app.run(host="0.0.0.0", port=PORT, debug=False)
+    app = create_app()
+    cfg = app.config
+    log_event(
+        "INFO",
+        "STARTUP",
+        "CRUD Catalogo de Plantas de Interior iniciado",
+        url=f"http://localhost:{cfg['PORT']}",
+        docs=f"http://localhost:{cfg['PORT']}/docs",
+        event_manager=cfg["EVENT_MANAGER_URL"],
+        require_api_key=cfg["REQUIRE_API_KEY"],
+    )
+    app.run(host="0.0.0.0", port=cfg["PORT"], debug=False)

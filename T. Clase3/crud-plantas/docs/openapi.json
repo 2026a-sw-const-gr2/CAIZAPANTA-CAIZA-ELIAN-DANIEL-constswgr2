@@ -1,0 +1,159 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "CRUD - Catalogo de Plantas de Interior",
+    "description": "API REST del catalogo de plantas de interior. Integrada con el EPN Event Manager (POST /events). Todos los endpoints de datos requieren la cabecera de seguridad X-FIS-EPN-KEY.",
+    "version": "2.0.0",
+    "contact": { "name": "Elian Caizapanta - EPN FIS" }
+  },
+  "servers": [
+    { "url": "http://localhost:4000", "description": "Servidor local" }
+  ],
+  "tags": [
+    { "name": "Plantas", "description": "Operaciones CRUD del catalogo" },
+    { "name": "Sistema", "description": "Salud y metadatos" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "ApiKeyAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-FIS-EPN-KEY",
+        "description": "Clave institucional requerida para consumir la API."
+      }
+    },
+    "schemas": {
+      "Planta": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "example": 1 },
+          "nombre": { "type": "string", "maxLength": 100, "example": "Pothos Dorado" },
+          "tipo": { "type": "string", "maxLength": 50, "example": "Tropical" },
+          "frecuencia_riego": { "type": "string", "maxLength": 80, "example": "Cada 7 dias" },
+          "luz_requerida": { "type": "string", "maxLength": 80, "example": "Luz indirecta" },
+          "descripcion": { "type": "string", "maxLength": 250, "example": "Ideal para interiores" },
+          "created_at": { "type": "string", "format": "date-time", "example": "2026-05-19T04:00:00.000Z" },
+          "updated_at": { "type": "string", "format": "date-time", "example": "2026-05-19T04:00:00.000Z" }
+        }
+      },
+      "PlantaInput": {
+        "type": "object",
+        "required": ["nombre", "tipo", "frecuencia_riego", "luz_requerida"],
+        "properties": {
+          "nombre": { "type": "string", "maxLength": 100, "example": "Pothos Dorado" },
+          "tipo": { "type": "string", "maxLength": 50, "example": "Tropical" },
+          "frecuencia_riego": { "type": "string", "maxLength": 80, "example": "Cada 7 dias" },
+          "luz_requerida": { "type": "string", "maxLength": 80, "example": "Luz indirecta" },
+          "descripcion": { "type": "string", "maxLength": 250, "example": "Ideal para interiores" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "error": { "type": "string", "example": "API-Key invalida o ausente" }
+        }
+      }
+    }
+  },
+  "security": [{ "ApiKeyAuth": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["Sistema"],
+        "summary": "Estado del servicio",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Servicio activo",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "UP",
+                  "service": "crud-plantas",
+                  "description": "Catalogo de Plantas de Interior",
+                  "timestamp": "2026-05-19T04:00:00.000Z",
+                  "version": "2.0.0"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/plantas": {
+      "get": {
+        "tags": ["Plantas"],
+        "summary": "Listar todas las plantas",
+        "responses": {
+          "200": {
+            "description": "Listado de plantas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "total": { "type": "integer" },
+                    "data": { "type": "array", "items": { "$ref": "#/components/schemas/Planta" } }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "API-Key invalida o ausente", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "tags": ["Plantas"],
+        "summary": "Crear una planta",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlantaInput" } } }
+        },
+        "responses": {
+          "201": { "description": "Planta creada", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Planta" } } } },
+          "400": { "description": "Datos invalidos o contenido no permitido", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "API-Key invalida o ausente", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/plantas/{id}": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+      ],
+      "get": {
+        "tags": ["Plantas"],
+        "summary": "Consultar una planta por ID",
+        "responses": {
+          "200": { "description": "Planta encontrada", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Planta" } } } },
+          "404": { "description": "Planta no encontrada", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "API-Key invalida o ausente" }
+        }
+      },
+      "put": {
+        "tags": ["Plantas"],
+        "summary": "Actualizar una planta",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlantaInput" } } }
+        },
+        "responses": {
+          "200": { "description": "Planta actualizada", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Planta" } } } },
+          "400": { "description": "Datos invalidos" },
+          "404": { "description": "Planta no encontrada" },
+          "401": { "description": "API-Key invalida o ausente" }
+        }
+      },
+      "delete": {
+        "tags": ["Plantas"],
+        "summary": "Eliminar una planta",
+        "responses": {
+          "200": { "description": "Planta eliminada" },
+          "404": { "description": "Planta no encontrada" },
+          "401": { "description": "API-Key invalida o ausente" }
+        }
+      }
+    }
+  }
+}
